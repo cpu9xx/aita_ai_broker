@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import userConfig
+from gateway_lifecycle import stop_paper_gateway
 
 THIS_DIR = Path(__file__).resolve().parent
 PYTHON = sys.executable
@@ -43,8 +44,21 @@ def main():
         print("run.py: main.py failed", flush=True)
         return 1
 
+    shutdown_ok = True
+    if getattr(userConfig, "ib_stop_gateway_after_run", False):
+        try:
+            if userConfig.trading_mode != "paper" or userConfig.ib_host not in ("127.0.0.1", "localhost"):
+                raise ValueError("Automatic shutdown requires the configured local paper Gateway")
+            stop_paper_gateway(userConfig.ib_port, userConfig.ibc_config)
+        except Exception as exc:
+            print(f"run.py: Gateway shutdown failed: {exc}", flush=True)
+            shutdown_ok = False
+
     if role == "sender" and not run_push():
         print("run.py: push.py failed", flush=True)
+        return 1
+
+    if not shutdown_ok:
         return 1
 
     print(f"run.py: {role} done", flush=True)

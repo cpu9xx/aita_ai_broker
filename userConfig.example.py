@@ -26,6 +26,7 @@ ibc_log_path = ibc_path / "Logs"
 tws_path = r"C:\Jts"
 tws_major_version = 1037
 trading_mode = "paper"
+ib_stop_gateway_after_run = False
 gateway_bat = str(BASE_DIR / "StartGateway.bat")
 gateway_wait_seconds = 180
 gateway_poll_seconds = 5

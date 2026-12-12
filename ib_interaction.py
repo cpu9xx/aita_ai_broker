@@ -1,39 +1,10 @@
 import math
 import random
-import socket
-import subprocess
 import time
-from pathlib import Path
 
 from ib_async import IB, OrderStatus, StartupFetch, Stock, LimitOrder, MarketOrder
 
-
-def kill_process_on_port(port):
-    import os
-    try:
-        result = subprocess.run(
-            ["netstat", "-ano"],
-            capture_output=True, timeout=10,
-        )
-        output = result.stdout.decode("gbk", errors="replace")
-        for line in output.splitlines():
-            if f":{port}" in line and "LISTENING" in line:
-                parts = line.split()
-                pid = parts[-1]
-                r = subprocess.run(["taskkill", "/PID", pid, "/F"], capture_output=True, timeout=10)
-                if r.returncode != 0:
-                    r2 = subprocess.run(
-                        ["powershell", "-Command", f"Stop-Process -Id {pid} -Force"],
-                        capture_output=True, timeout=10,
-                    )
-                    if r2.returncode != 0:
-                        print(f"kill_process_on_port: taskkill and powershell both failed for PID {pid}", flush=True)
-                        return False
-                print(f"Killed stale process PID {pid} on port {port}", flush=True)
-                return True
-    except Exception as e:
-        print(f"kill_process_on_port failed: {e}", flush=True)
-    return False
+from gateway_lifecycle import cleanup_failed_gateway, ensure_gateway_online
 
 
 class IBConnectionPool:
@@ -92,9 +63,10 @@ class IBConnectionPool:
         raise TimeoutError("Getting available clientId timed out")
 
     def get_ib(self):
-        for attempt in range(2):
+        for _ in range(2):
+            launcher = None
             if self.gateway_bat is not None:
-                ensure_gateway_online(
+                launcher = ensure_gateway_online(
                     host=self.host,
                     port=self.port,
                     gateway_bat=self.gateway_bat,
@@ -103,54 +75,46 @@ class IBConnectionPool:
                     launcher_env=self.launcher_env,
                 )
 
-            client_id = self.get_client_id()
             ib = IB()
-
-            print(f"Connecting IB {self.host}:{self.port} clientId={client_id}", flush=True)
-            for _ in range(self.connect_attempts):
-                try:
-                    ib.connect(
-                        self.host,
-                        self.port,
-                        clientId=client_id,
-                        timeout=self.connect_timeout,
-                        fetchFields=StartupFetch(0),
-                    )
-                    ib.sleep(2)
-                except Exception as e:
-                    print(f"clientId {client_id} connect failed: {e}", flush=True)
-
-                if ib.isConnected():
+            client_id = None
+            ready = False
+            try:
+                client_id = self.get_client_id()
+                print(f"Connecting IB {self.host}:{self.port} clientId={client_id}", flush=True)
+                for _ in range(self.connect_attempts):
+                    try:
+                        ib.connect(
+                            self.host,
+                            self.port,
+                            clientId=client_id,
+                            timeout=self.connect_timeout,
+                            fetchFields=StartupFetch(0),
+                        )
+                        ib.sleep(2)
+                        if self.delayed_data:
+                            ib.reqMarketDataType(3)
+                        ib.RequestTimeout = 10
+                        if not ib.accountSummary():
+                            raise RuntimeError("IB returned no account summary")
+                    except Exception as e:
+                        ib.disconnect()
+                        print(f"clientId {client_id} connect failed: {type(e).__name__}: {e}", flush=True)
+                        time.sleep(0.7 + random.uniform(0.5, 1))
+                        continue
+                    ib.RequestTimeout = 0
                     self.connected_ibs.append(ib)
-                    if self.delayed_data:
-                        ib.reqMarketDataType(3)
-
-                    # Health check: explicitly request account summary, wait 10s
-                    ib.reqAccountSummary()
-                    healthy = False
-                    for _ in range(10):
-                        if list(ib.accountSummary()):
-                            healthy = True
-                            break
-                        ib.sleep(1)
-
-                    if healthy:
-                        print(f"IB connected clientId={client_id}", flush=True)
-                        return ib
-
-                    # Stale gateway — kill and restart
-                    print("IB health check failed (no accountSummary), killing stale process", flush=True)
+                    ready = True
+                    print(f"IB connected clientId={client_id}", flush=True)
+                    return ib
+            finally:
+                if not ready:
                     try:
                         ib.disconnect()
-                    except Exception:
-                        pass
-                    self.used_client_ids.discard(client_id)
-                    kill_process_on_port(self.port)
-                    time.sleep(3)
-                    break
-
-                print("waiting IB connected...", flush=True)
-                time.sleep(0.7 + random.uniform(0.5, 1))
+                    finally:
+                        self.used_client_ids.discard(client_id)
+                        cleanup_failed_gateway(launcher)
+            if launcher is None:
+                break
 
         raise TimeoutError("Connecting to IB timed out")
 
@@ -329,45 +293,3 @@ def require_managed_account(ib, account):
     if account not in accounts:
         raise ValueError(f"Account {account} is not managed by current IB session: {accounts}")
     return accounts
-
-
-def is_gateway_online(host="127.0.0.1", port=4002):
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.settimeout(2)
-    result = sock.connect_ex((host, port))
-    sock.close()
-    return result == 0
-
-
-def wait_gateway_online(host="127.0.0.1", port=4002, wait_seconds=180, poll_seconds=5):
-    deadline = time.monotonic() + wait_seconds
-    while time.monotonic() < deadline:
-        if is_gateway_online(host, port):
-            print(f"IB Gateway API is reachable at {host}:{port}", flush=True)
-            return
-        time.sleep(poll_seconds)
-    raise TimeoutError(f"IB Gateway API did not become reachable within {wait_seconds} seconds")
-
-
-def ensure_gateway_online(host, port, gateway_bat, wait_seconds=180, poll_seconds=5, launcher_env=None):
-    if is_gateway_online(host, port):
-        print(f"IB Gateway API is already reachable at {host}:{port}", flush=True)
-        return
-
-    gateway_bat = Path(gateway_bat)
-    if not gateway_bat.exists():
-        raise FileNotFoundError(f"Gateway launcher not found: {gateway_bat}")
-
-    print(f"IB Gateway API is not reachable; starting {gateway_bat}", flush=True)
-    env = None
-    if launcher_env:
-        import os
-        env = os.environ.copy()
-        env.update(launcher_env)
-    subprocess.Popen(
-        [str(gateway_bat)],
-        cwd=str(gateway_bat.parent),
-        creationflags=subprocess.CREATE_NEW_CONSOLE,
-        env=env,
-    )
-    wait_gateway_online(host, port, wait_seconds, poll_seconds)
