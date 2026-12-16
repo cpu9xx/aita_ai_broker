@@ -8,6 +8,7 @@ import psutil
 
 
 IBC_CONTROL_PORT = 7462
+GATEWAY_STOP_FAILED = 20  # main.py finished the rebalance; do not retry orders.
 
 
 def _listener_pids(port):
@@ -95,7 +96,11 @@ def ensure_gateway_online(host, port, gateway_bat, wait_seconds=180, poll_second
         raise
 
 
-def stop_paper_gateway(api_port, ibc_config, timeout=30):
+def stop_paper_gateway(launcher, api_port, ibc_config, timeout=30):
+    if launcher is None:
+        print("Keeping the reused Gateway running", flush=True)
+        return
+
     api_pids = _listener_pids(api_port)
     control_pids = _listener_pids(IBC_CONTROL_PORT)
     if not api_pids and not control_pids:
@@ -105,6 +110,8 @@ def stop_paper_gateway(api_port, ibc_config, timeout=30):
         raise RuntimeError("Gateway API and IBC control listeners could not be matched")
 
     process = psutil.Process(control_pids.pop())
+    if not launcher.is_running() or process not in launcher.children(recursive=True):
+        raise RuntimeError("Gateway does not belong to this task's launcher")
     args = process.cmdline()
     config = os.path.normcase(os.path.abspath(ibc_config))
     if (
@@ -117,10 +124,12 @@ def stop_paper_gateway(api_port, ibc_config, timeout=30):
         connection.status == psutil.CONN_ESTABLISHED and connection.laddr.port == api_port
         for connection in process.net_connections(kind="tcp")
     ):
-        raise RuntimeError("Paper Gateway still has an active API client")
+        print("Keeping Gateway running: another API client is connected", flush=True)
+        return
 
     _send_stop(process)
     process.wait(timeout=timeout)
+    launcher.wait(timeout=timeout)
     if _listener_pids(api_port) or _listener_pids(IBC_CONTROL_PORT):
         raise RuntimeError("Gateway exited but its API or IBC control port is still in use")
     print(f"Paper Gateway PID {process.pid} stopped; API and IBC control ports released", flush=True)

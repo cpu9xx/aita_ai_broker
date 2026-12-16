@@ -4,7 +4,7 @@ import time
 
 from ib_async import IB, OrderStatus, StartupFetch, Stock, LimitOrder, MarketOrder
 
-from gateway_lifecycle import cleanup_failed_gateway, ensure_gateway_online
+from gateway_lifecycle import cleanup_failed_gateway, ensure_gateway_online, stop_paper_gateway
 
 
 class IBConnectionPool:
@@ -33,6 +33,7 @@ class IBConnectionPool:
         self.connect_attempts = connect_attempts
         self.client_id = client_id
         self.launcher_env = launcher_env or {}
+        self.gateway_launcher = None
         self.used_client_ids = set()
         self.connected_ibs = []
 
@@ -64,6 +65,7 @@ class IBConnectionPool:
 
     def get_ib(self):
         for _ in range(2):
+            ib = IB()
             launcher = None
             if self.gateway_bat is not None:
                 launcher = ensure_gateway_online(
@@ -75,7 +77,6 @@ class IBConnectionPool:
                     launcher_env=self.launcher_env,
                 )
 
-            ib = IB()
             client_id = None
             ready = False
             try:
@@ -103,6 +104,8 @@ class IBConnectionPool:
                         continue
                     ib.RequestTimeout = 0
                     self.connected_ibs.append(ib)
+                    if launcher is not None:
+                        self.gateway_launcher = launcher
                     ready = True
                     print(f"IB connected clientId={client_id}", flush=True)
                     return ib
@@ -117,6 +120,16 @@ class IBConnectionPool:
                 break
 
         raise TimeoutError("Connecting to IB timed out")
+
+    def close(self, ib, stop_gateway=False):
+        try:
+            ib.disconnect()
+        finally:
+            if stop_gateway and self.gateway_launcher is not None:
+                if self.launcher_env.get("TRADING_MODE") != "paper" or self.host not in ("127.0.0.1", "localhost"):
+                    raise ValueError("Automatic shutdown requires the configured local paper Gateway")
+                ib.sleep(0)  # Drain the socket close before checking for other clients.
+                stop_paper_gateway(self.gateway_launcher, self.port, self.launcher_env["IBC_CONFIG"])
 
 
 class PositionPool:

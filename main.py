@@ -9,6 +9,7 @@ import pandas as pd
 import pandas_market_calendars as mcal
 
 import userConfig
+from gateway_lifecycle import GATEWAY_STOP_FAILED
 from ib_interaction import (
     IBConnectionPool,
     OrderIdPool,
@@ -120,12 +121,9 @@ def main():
         return
 
     order_file, order_data = load_latest_order_file()
-    account = userConfig.account
-    target_weight = order_data["target_weight"]
     run_time = datetime.now(ZoneInfo("Asia/Shanghai")).time()
-    limit_price_buffer = userConfig.daytime_limit_price_buffer if run_time < userConfig.evening_order_time else userConfig.evening_limit_price_buffer
 
-    ib = IBConnectionPool(
+    pool = IBConnectionPool(
         host=userConfig.ib_host,
         port=userConfig.ib_port,
         delayed_data=userConfig.delayed_data,
@@ -143,7 +141,25 @@ def main():
             "TWS_MAJOR_VRSN": str(userConfig.tws_major_version),
             "TRADING_MODE": userConfig.trading_mode,
         },
-    ).get_ib()
+    )
+    ib = pool.get_ib()
+    shutdown_failed = False
+    try:
+        rebalance(ib, order_file, order_data, run_time)
+    finally:
+        try:
+            pool.close(ib, stop_gateway=getattr(userConfig, "ib_stop_gateway_after_run", False))
+        except Exception as exc:
+            print(f"Gateway shutdown failed: {exc}", flush=True)
+            shutdown_failed = True
+    if shutdown_failed:
+        return GATEWAY_STOP_FAILED
+
+
+def rebalance(ib, order_file, order_data, run_time):
+    account = userConfig.account
+    target_weight = order_data["target_weight"]
+    limit_price_buffer = userConfig.daytime_limit_price_buffer if run_time < userConfig.evening_order_time else userConfig.evening_limit_price_buffer
     ib.sleep(2)
     require_managed_account(ib, account)
 
@@ -328,8 +344,6 @@ def main():
     if userConfig.send_rebalance_report:
         send_rebalance_report(report_text, report_image, chart_path)
 
-    ib.disconnect()
-
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

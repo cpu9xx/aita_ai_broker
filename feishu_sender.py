@@ -27,7 +27,7 @@ def _post_feishu(stage, url, result_path=(), **kwargs):
         url.rsplit("/", 1)[-1] if stage == "send_webhook" else None,
     )
     try:
-        response = requests.post(url, **kwargs)
+        response = requests.post(url, timeout=(5, 20), **kwargs)
     except requests.RequestException as exc:
         detail = re.sub(r"https?://\S+", "[url]", str(exc))
         for secret in secrets:
@@ -298,14 +298,14 @@ def _send_webhook(title, msg_text):
 # =====================================================
 # ⭐ 对外统一接口
 # =====================================================
-def send_feishu(msg_text, title='Error', image_paths=None, mode='image'):
+def send_feishu(msg_text, title='Error', image_paths=None, mode='image', attempts=60):
     if image_paths is None:
         image_paths = []
-    for attempt in range(1, 61):
+    for attempt in range(1, attempts + 1):
         try:
-            if mode == 'text':
+            if mode in ('text', 'app_text'):
                 clean_text = strip_ansi(msg_text)
-                if image_paths:
+                if image_paths or mode == 'app_text':
                     _send_app_message(title, clean_text, image_paths)
                 else:
                     # webhook for plain text
@@ -325,6 +325,7 @@ def send_feishu(msg_text, title='Error', image_paths=None, mode='image'):
                     stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
             except OSError as log_error:
                 print(f"Feishu could not write {FAILURE_LOG}: {log_error}", flush=True)
-            print(f"Feishu attempt {attempt}/60 failed: {failure}", flush=True)
-            time.sleep(2)
+            print(f"Feishu attempt {attempt}/{attempts} failed: {failure}", flush=True)
+            if attempt < attempts:
+                time.sleep(2)
     return False

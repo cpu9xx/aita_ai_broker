@@ -2,10 +2,11 @@
 
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import userConfig
-from gateway_lifecycle import stop_paper_gateway
+from gateway_lifecycle import GATEWAY_STOP_FAILED
 
 THIS_DIR = Path(__file__).resolve().parent
 PYTHON = sys.executable
@@ -24,45 +25,51 @@ def git_pull():
     return True
 
 
-def run_main():
-    completed = subprocess.run([PYTHON, "main.py"], cwd=str(THIS_DIR))
-    return completed.returncode == 0
-
-
 def run_push():
     completed = subprocess.run([PYTHON, "push.py"], cwd=str(THIS_DIR))
     return completed.returncode == 0
 
 
-def main():
+def run_broker():
     role = userConfig.role
-
     if role == "receiver" and not git_pull():
-        return 1
+        return "同步目标文件失败"
 
-    if not run_main():
-        print("run.py: main.py failed", flush=True)
-        return 1
+    result = subprocess.run([PYTHON, "main.py"], cwd=str(THIS_DIR))
+    if result.returncode not in (0, GATEWAY_STOP_FAILED):
+        target = THIS_DIR / "target" / f"{userConfig.order_date:%Y%m%d}.json"
+        if not target.exists():
+            return f"缺少目标文件 {target.name}，请检查策略任务"
+        return "main.py 调仓或生成报告失败，请先核对 IB 订单再决定是否重跑"
 
-    shutdown_ok = True
-    if getattr(userConfig, "ib_stop_gateway_after_run", False):
-        try:
-            if userConfig.trading_mode != "paper" or userConfig.ib_host not in ("127.0.0.1", "localhost"):
-                raise ValueError("Automatic shutdown requires the configured local paper Gateway")
-            stop_paper_gateway(userConfig.ib_port, userConfig.ibc_config)
-        except Exception as exc:
-            print(f"run.py: Gateway shutdown failed: {exc}", flush=True)
-            shutdown_ok = False
+    failures = []
+    if result.returncode == GATEWAY_STOP_FAILED:
+        failures.append("关闭 Gateway 失败")
 
     if role == "sender" and not run_push():
-        print("run.py: push.py failed", flush=True)
-        return 1
+        failures.append("推送目标文件失败")
 
-    if not shutdown_ok:
-        return 1
-
+    if failures:
+        return "调仓程序已完成，" + "；".join(failures)
     print(f"run.py: {role} done", flush=True)
-    return 0
+    return None
+
+
+def main():
+    try:
+        failure = run_broker()
+    except Exception as exc:
+        print(f"run.py: {exc}", flush=True)
+        failure = f"{type(exc).__name__}，请核对 IB 订单和本机任务日志"
+    if not failure:
+        return 0
+
+    from feishu_sender import send_feishu
+
+    print(f"run.py: {failure}", flush=True)
+    send_feishu(failure, title=f"IB Broker 运行失败 {datetime.now():%Y-%m-%d %H:%M} ({userConfig.role})",
+                mode="app_text", attempts=3)
+    return 1
 
 
 if __name__ == "__main__":
