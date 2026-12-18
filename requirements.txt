@@ -1,3 +1,4 @@
+clickhouse-connect
 ib_async
 matplotlib
 pandas

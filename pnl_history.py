@@ -112,29 +112,38 @@ def _format_stats(label, stats):
     )
 
 
-def fetch_spx_benchmark(ib, start_date_str):
-    from ib_async import Index
-    contract = Index("SPX", "CBOE", "USD")
-    ib.qualifyContracts(contract)
-    bars = ib.reqHistoricalData(
-        contract,
-        endDateTime="",
-        durationStr="2 Y",
-        barSizeSetting="1 day",
-        whatToShow="TRADES",
-        useRTH=True,
-        formatDate=1,
-    )
-    if not bars:
-        return None
-    rows = [{"date": b.date, "close": b.close} for b in bars]
-    df = pd.DataFrame(rows).dropna()
+def fetch_spx_benchmark(start_date, end_date):
+    import clickhouse_connect
+    import pandas_market_calendars as mcal
+    from userConfig import get_ch_config
+
+    cfg = get_ch_config()
+    with clickhouse_connect.get_client(
+        host=cfg["host"], port=cfg["port"], username=cfg["user"], password=cfg["password"],
+        database="market_data", connect_timeout=3, send_receive_timeout=8, query_retries=0,
+    ) as client:
+        rows = client.query(
+            """
+            SELECT toDate(trade_date), close
+            FROM market_data.us_index_1d
+            WHERE ts_code = 'SPX'
+              AND toDate(trade_date) BETWEEN toDate(%(start)s) AND toDate(%(end)s)
+            ORDER BY trade_date
+            """,
+            parameters={"start": start_date, "end": end_date},
+        ).result_rows
+
+    df = pd.DataFrame(rows, columns=["date", "close"])
     df["date"] = pd.to_datetime(df["date"])
-    df = df[df["date"] >= pd.to_datetime(start_date_str)]
+    sessions = mcal.get_calendar("NYSE").valid_days(start_date, end_date).tz_localize(None)
+    if len(df) < 2 or not pd.DatetimeIndex(df["date"]).equals(sessions):
+        raise ValueError("SPX trading dates are incomplete or duplicated")
+    if not df["close"].map(lambda x: math.isfinite(x) and x > 0).all():
+        raise ValueError("Invalid SPX closing price")
     return df
 
 
-def generate_benchmark_chart(account, net_liq_usd, ib):
+def generate_benchmark_chart(account):
     records = load_history(account)
     currency = records.get("_currency", "USD")
     dates = sorted(d for d in records if d != "_currency")
@@ -147,21 +156,28 @@ def generate_benchmark_chart(account, net_liq_usd, ib):
     initial = df["net_liq_usd"].iloc[0]
     df["return"] = (df["net_liq_usd"] / initial - 1) * 100
 
-    spx_df = fetch_spx_benchmark(ib, df["date"].iloc[0].strftime("%Y-%m-%d"))
+    # A benchmark outage must not interrupt reporting after orders were submitted.
+    try:
+        spx_df = fetch_spx_benchmark(dates[0], dates[-1])
+    except Exception as exc:
+        print(f"SPX benchmark unavailable (ClickHouse): {type(exc).__name__}: {exc}", flush=True)
+        spx_df = None
     fig, ax = plt.subplots(figsize=(10, 5))
 
     account_label = _format_stats(account, _return_stats(df, "net_liq_usd"))
 
     ax.plot(df["date"], df["return"], color="#0072B2", linewidth=1.8, label=account_label)
-    if spx_df is not None and not spx_df.empty:
+    if spx_df is not None:
         spx_initial = spx_df["close"].iloc[0]
         spx_df["return"] = (spx_df["close"] / spx_initial - 1) * 100
         spx_label = _format_stats("SPX", _return_stats(spx_df, "close"))
         ax.plot(spx_df["date"], spx_df["return"], color="#E69F00", linewidth=1.8, label=spx_label)
 
     ax.axhline(y=0, color="black", linewidth=0.5)
+    bottom, top = ax.get_ylim()
+    ax.set_ylim(top=top + (top - bottom) * 0.1)  # Leave room for both legend rows.
     ax.set_ylabel("Cumulative Return (%)")
-    ax.set_title(f"{account} vs SPX")
+    ax.set_title(f"{account} vs SPX" if spx_df is not None else f"{account} - SPX unavailable (ClickHouse)")
     ax.legend(loc="upper left", prop={"family": "monospace", "size": 8})
     ax.grid(True, alpha=0.3)
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%m-%d"))

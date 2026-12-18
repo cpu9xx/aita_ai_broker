@@ -317,7 +317,7 @@ def rebalance(ib, order_file, order_data, run_time):
         account_state["Daily PnL"] = f"{abs_pnl:+.2f} USD ({pct_pnl:+.2f}%)"
         print(f"daily_pnl: {abs_pnl:+.2f} USD ({pct_pnl:+.2f}%)", flush=True)
 
-    chart_path = generate_benchmark_chart(account, net_liq_usd, ib)
+    chart_path = generate_benchmark_chart(account)
     if chart_path:
         print(f"pnl_chart: {chart_path}", flush=True)
 

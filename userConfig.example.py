@@ -54,3 +54,8 @@ usd_hkd_rate_fallback = 7.8
 send_rebalance_report = False
 feishu_sender_dir = ""
 report_output_dir = str(BASE_DIR / "reports")
+
+
+# SPX benchmark only. Keep credentials in the gitignored userConfig.py.
+def get_ch_config():
+    return {"host": "localhost", "port": 8123, "user": "default", "password": ""}
