@@ -1,6 +1,7 @@
 import json
 import math
 import time
+import traceback
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -346,4 +347,16 @@ def rebalance(ib, order_file, order_data, run_time):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Exception:
+        # Task Scheduler does not retain the console traceback.
+        log_path = Path(__file__).resolve().parent / "reports" / "broker_failures.log"
+        try:
+            log_path.parent.mkdir(exist_ok=True)
+            with log_path.open("a", encoding="utf-8") as log:
+                print(f"\n{datetime.now():%Y-%m-%d %H:%M:%S} main.py", file=log)
+                traceback.print_exc(file=log)
+        except OSError as error:
+            print(f"Could not save broker traceback: {error}", flush=True)
+        raise

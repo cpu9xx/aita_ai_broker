@@ -40,7 +40,7 @@ def run_broker():
         target = THIS_DIR / "target" / f"{userConfig.order_date:%Y%m%d}.json"
         if not target.exists():
             return f"缺少目标文件 {target.name}，请检查策略任务"
-        return "main.py 调仓或生成报告失败，请先核对 IB 订单再决定是否重跑"
+        return "main.py 调仓或生成报告失败，请查看 reports/broker_failures.log，重跑前先核对 IB 订单"
 
     failures = []
     if result.returncode == GATEWAY_STOP_FAILED:
