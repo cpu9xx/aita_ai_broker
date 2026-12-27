@@ -52,6 +52,7 @@ cancel_wait_seconds = 120
 report_currency = "USD"
 usd_hkd_rate_fallback = 7.8
 send_rebalance_report = False
+# Set FEISHU_APP_ID_SECRET in the user environment as App ID@App Secret.
 feishu_sender_dir = ""
 report_output_dir = str(BASE_DIR / "reports")
 

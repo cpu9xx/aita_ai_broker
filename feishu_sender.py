@@ -74,10 +74,11 @@ def strip_ansi(text):
 # 获取 tenant_access_token
 # =====================================================
 def _get_token():
+    app_id, app_secret = os.environ["FEISHU_APP_ID_SECRET"].split("@", 1)
     url = "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal"
     return _post_feishu("get_token", url, ("tenant_access_token",), json={
-        "app_id": userConfig.feishu_app_id,
-        "app_secret": userConfig.feishu_app_secret,
+        "app_id": app_id,
+        "app_secret": app_secret,
     })
 
 
