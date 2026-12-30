@@ -67,16 +67,21 @@ def get_market_price(ib, contract):
 
 def get_close_price(ib, contract):
     """Get previous close price — stable, not affected by pre-market fluctuation."""
-    ticker = ib.reqMktData(contract, snapshot=False)
-    deadline = time.monotonic() + userConfig.market_data_timeout_seconds
-    while time.monotonic() < deadline:
-        close = getattr(ticker, "close", None)
-        if close is not None and close == close and close > 0:
+    for attempt in range(2):
+        ticker = ib.reqMktData(contract, snapshot=False)
+        try:
+            deadline = time.monotonic() + userConfig.market_data_timeout_seconds
+            while time.monotonic() < deadline:
+                close = getattr(ticker, "close", None)
+                if close is not None and close == close and close > 0:
+                    return float(close)
+                ib.sleep(1)
+        finally:
             ib.cancelMktData(contract)
-            return float(close)
-        ib.sleep(1)
-    ib.cancelMktData(contract)
-    raise TimeoutError(f"Close price timed out for {contract}")
+        if attempt == 0:
+            print(f"{contract.symbol}: close price timed out, retrying once", flush=True)
+            ib.sleep(1)
+    raise TimeoutError(f"Close price timed out after 2 attempts for {contract}")
 
 
 def wait_order_accepted(ib, trade, timeout_seconds=60):
